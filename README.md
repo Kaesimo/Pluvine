@@ -47,10 +47,18 @@ npm run dev        # http://localhost:3000
 
 ```bash
 npm run lint            # TypeScript check
-npm test                # engine tests (29 tests)
+npm test                # engine tests (34 tests)
 npm run build           # production bundle
 node verify.browser.mjs # 85 checks in Firefox
 node verify.electron.mjs # 24 checks in the desktop app
+```
+
+The two end-to-end scripts drive a real browser and are optional:
+
+```bash
+npm install --no-save playwright && npx playwright install firefox
+npm run dev             # verify.browser.mjs expects http://localhost:3000
+npm run build           # verify.electron.mjs runs the built dist/
 ```
 
 More detail: `docs/electron-arch.md` (packaging), `docs/audio-engine.md`

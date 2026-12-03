@@ -15,7 +15,7 @@
  *   Web Audio silences media whose origin doesn't match the page: audio that
  *   crosses an origin boundary on its way into createMediaElementSource() is
  *   intentionally muted by Chromium's security rules. A file:// page loading
- *   file:// media is treated as an origin mismatch, which would mute all nine
+ *   file:// media is treated as an origin mismatch, which would mute all ten
  *   rain layers. Serving page + sounds from ONE loopback origin keeps them
  *   same-origin — the exact model the browser verification already proved —
  *   so no CORS and no silence trap. It also keeps every absolute path

@@ -24,7 +24,18 @@ if (process.env.NODE_ENV !== 'production') {
   });
   app.use(vite.middlewares);
 } else {
-  app.use(express.static(path.join(__dirname, 'dist')));
+  app.use(
+    express.static(path.join(__dirname, 'dist'), {
+      setHeaders: (res, filePath) => {
+        // mime@1 has no .opus entry — it falls back to application/octet-stream,
+        // which some browsers refuse to decode. Same mapping as electron/main.cjs.
+        if (filePath.endsWith('.opus')) res.setHeader('Content-Type', 'audio/ogg');
+        else if (filePath.endsWith('.webmanifest')) {
+          res.setHeader('Content-Type', 'application/manifest+json');
+        }
+      },
+    }),
+  );
   app.get('*', (_req, res) => {
     res.sendFile(path.join(__dirname, 'dist', 'index.html'));
   });

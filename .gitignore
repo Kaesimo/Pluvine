@@ -31,11 +31,6 @@ public/sounds/*
 # Project-local Android toolchain (JDK + SDK) — never committed
 /.android/
 
-# Capacitor Android build output and generated web assets
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/app/src/main/assets/public/
-android/app/src/main/assets/capacitor.config.json
-android/app/src/main/assets/capacitor.plugins.json
+# Everything under android/ (build output, generated web assets, local
+# sdk.path) is ignored by android/.gitignore — kept there, next to the
+# Android project, so there is one list to maintain.

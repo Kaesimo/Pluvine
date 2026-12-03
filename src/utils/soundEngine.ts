@@ -77,15 +77,13 @@
  *   - thunderTimer : a single setTimeout for the next strike (or burst
  *     member). Timing carries all of thunder's variety: base gaps are skewed
  *     short within the configured window (storms stay at least as frequent as
- *     a flat draw, never rarer), strikes can chain into rolling bursts a few
- *     seconds apart, and when several strike layers are enabled they
- *     alternate and occasionally pair near-simultaneously (today only heavy
- *     thunder is a strike candidate — the distant bed loops — so every strike
- *     is heavy thunder). The recordings themselves are never altered — every
- *     strike plays its file as recorded, from 0, with a random intensity, on
- *     its own strike voice so overlapping rumbles are never cut off (capped
- *     at MAX_CONCURRENT_STRIKES; the oldest voice is faded out, never
- *     hard-stopped).
+ *     a flat draw, never rarer), and strikes can chain into rolling bursts a
+ *     few seconds apart. Only heavy thunder is a strike candidate — the
+ *     distant bed loops — so every strike is heavy thunder. The recordings
+ *     themselves are never altered — every strike plays its file as recorded,
+ *     from 0, with a random intensity, on its own strike voice so overlapping
+ *     rumbles are never cut off (capped at MAX_CONCURRENT_STRIKES; the oldest
+ *     voice is faded out, never hard-stopped).
  *     Rescheduled only when it is absent or playback stops — moving a fader
  *     never restarts it. Cleared on pause, stop, and when no thunder layer is
  *     enabled; a cleared schedule also forgets any rolling burst. Pause/stop/
@@ -338,13 +336,10 @@ const STRIKE_PROFILES: Record<string, StrikeProfile> = {
  * only timing and intensity vary:
  *   - base gaps are skewed short inside the strikeDelay window (storms stay
  *     at least as frequent as a flat draw, never rarer),
- *   - a strike can open a rolling burst of follow-ups a few seconds apart,
- *   - with both thunder layers enabled, strikes alternate between them and
- *     occasionally pair near-simultaneously.
+ *   - a strike can open a rolling burst of follow-ups a few seconds apart.
  */
 const BURST_CHANCE = 0.35; // does a strike open a rolling burst?
 const BURST_COUNT_MAX = 3; // follow-ups per burst = 1 + floor(rng * 3)
-const PAIR_CHANCE = 0.18; // does a strike pair the other thunder layer?
 const BASE_GAP_SKEW = 1.7; // >1 biases base gaps toward the short end
 
 // ---------------------------------------------------------------------------
@@ -452,8 +447,6 @@ export class SoundEngine {
   private burstLeft = 0;
   /** Delay of the pending strike (ms); null when nothing is scheduled. */
   private thunderDelayMs: number | null = null;
-  /** Layer the last strike came from (bursts avoid immediate repeats). */
-  private lastStrikeLayerId: string | null = null;
   private elementPauseTimer: ReturnType<typeof setTimeout> | null = null;
   private sleepInterval: ReturnType<typeof setInterval> | null = null;
   private sleepRemaining = 0;
@@ -1422,34 +1415,20 @@ export class SoundEngine {
   }
 
   /**
-   * One scheduled moment can yield more than one strike: with both thunder
-   * layers enabled a strike may pair the other one near-simultaneously, and
-   * a strike can open a rolling burst (never nested: only a non-burst strike
-   * opens one).
+   * One scheduled moment can yield more than one strike: a strike can open a
+   * rolling burst (never nested: only a non-burst strike opens one).
    */
   private fireStrikeSequence(candidates: SoundLayerConfig[]): void {
-    const main = this.pickStrikeLayer(candidates);
-    this.fireStrike(main);
-
-    if (candidates.length > 1 && this.opts.rng() < PAIR_CHANCE) {
-      const other = candidates.find((c) => c.id !== main.id);
-      if (other) this.fireStrike(other);
-    }
+    this.fireStrike(this.pickStrikeLayer(candidates));
 
     if (this.burstLeft === 0 && this.opts.rng() < BURST_CHANCE) {
       this.burstLeft = 1 + Math.floor(this.opts.rng() * BURST_COUNT_MAX);
     }
   }
 
-  /** Random candidate, biased away from the previous strike's layer. */
+  /** Random strike candidate (today only heavy thunder is one). */
   private pickStrikeLayer(candidates: SoundLayerConfig[]): SoundLayerConfig {
-    const pool =
-      candidates.length > 1 && this.lastStrikeLayerId !== null
-        ? candidates.filter((c) => c.id !== this.lastStrikeLayerId)
-        : candidates;
-    const pick = pool[Math.floor(this.opts.rng() * pool.length)];
-    this.lastStrikeLayerId = pick.id;
-    return pick;
+    return candidates[Math.floor(this.opts.rng() * candidates.length)];
   }
 
   private clearThunderTimer(): void {

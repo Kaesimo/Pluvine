@@ -12,7 +12,7 @@
  *
  * Requires ffmpeg with libopus (standard on Arch: pacman -S ffmpeg).
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -35,6 +35,26 @@ mkdirSync(outDir, { recursive: true });
 const files = readdirSync(srcDir).filter((f) => f.endsWith('.opus')).sort();
 if (files.length === 0) {
   console.error('prepare-mobile-sounds: no Opus recordings found');
+  process.exit(1);
+}
+
+// Every layer in the manifest must be present. A git clone ships only
+// heavy-thunder.opus (the rest are gitignored, multi-GB originals), so this
+// is the difference between failing loudly and shipping an APK with 9 of 10
+// recordings silently missing.
+const manifest = JSON.parse(
+  readFileSync(join(root, 'src', 'utils', 'layerAssets.json'), 'utf8'),
+);
+const required = [...new Set(Object.values(manifest))].sort();
+const missing = required.filter((f) => !files.includes(f));
+if (missing.length > 0) {
+  console.error(
+    `prepare-mobile-sounds: ${missing.length} of ${required.length} recordings missing from public/sounds:\n` +
+      missing.map((f) => `  - ${f}`).join('\n') +
+      '\n\nThese are NOT in git (they are your multi-GB originals). Either copy\n' +
+      'them back into public/sounds, or run "npm run sounds:sync" with the\n' +
+      'originals in sounds/. Refusing to build an APK without them.',
+  );
   process.exit(1);
 }
 

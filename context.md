@@ -61,7 +61,7 @@
 **Verification state at v1.0.3 — all green:**
 
 - `npm run lint` (tsc) ✓
-- `npm test` → **29/29 tests, 203 assertions, 0 failed** (was 30 tests; the
+- `npm test` → **34/34 tests, 225 assertions, 0 failed** (was 30 tests; the
   pairing test was dropped — see §7)
 - `node verify.browser.mjs` → **85/85** (Firefox/Playwright; strike proof
   `t=0.09s of 19.8s` on a real strike voice)
@@ -106,8 +106,9 @@ Defaults: distant enabled, heavy disabled; **Night storm preset** enables both
 ## 5. Audio pipeline (source of truth chain)
 
 ```
-sounds/            originals, NEVER touched (git-ignored; sounds/README.md tracked,
-                   table maps file name → mixer layer)
+sounds/            originals, NEVER touched (git-ignored; the folder README was
+                   removed by the user — the sync table lives in
+                   scripts/sync-sounds.mjs, which maps file name → mixer layer)
    │  npm run sounds:sync   (scripts/sync-sounds.mjs: ffmpeg → 48 kHz Opus 96k,
    │                         4 h duration cap per layer, tolerant of MISSING
    │                         sources — skips and warns; exits 1 only if zero found)
@@ -120,10 +121,13 @@ dist/sounds/*.opus     what dev/electron/installed app plays
 
 - The user sometimes edits `dist/sounds/` directly — always reconcile such files
   back into `sounds/` + the sync table (this is how the 3-hour file arrived).
-- `pack:arch` runs `VITE_SOUND_EXT=mp3 vite build` but the manifest
-  (`src/utils/assets.ts`) only rewrites `.wav` entries — with the opus manifest it
-  is a NO-OP, so packaged builds correctly serve `.opus`. `scripts/transcode-sounds.mjs`
-  (wav→mp3) is a legacy step that reports "no WAV files" and exits 0. Not a bug.
+- The layer→file mapping is `src/utils/layerAssets.json`, read by BOTH the app
+  (`src/utils/assets.ts`) and the build scripts. `scripts/prepare-mobile-sounds.mjs`
+  fails if any manifest recording is missing from `public/sounds/` — a fresh
+  clone ships only `heavy-thunder.opus`, so an APK built without the originals
+  would otherwise silently ship 9 of 10 layers missing.
+- The old `VITE_SOUND_EXT=mp3` / `scripts/transcode-sounds.mjs` packaging swap
+  was removed: it only rewrote `.wav` entries, which no longer exist.
 - npm cache/desktop-file/rsvg notes: icon built into `build/icon.png`; desktop file
   `packaging/pluvine.desktop`.
 
@@ -152,7 +156,7 @@ dist/sounds/*.opus     what dev/electron/installed app plays
 
 ## 7. Tests (the model to preserve)
 
-- `npm test` = `tsx test/soundEngine.test.ts` — 29 tests, 203 assertions, silent
+- `npm test` = `tsx test/soundEngine.test.ts` — 34 tests, 225 assertions, silent
   default output, pass/fail summary at the end.
 - Mocks: `MockAudioContext` (records `param.calls`), `MockAudioParam`,
   `MockGainNode.instances`, `MockAudioElement.instances` (creation-order scoped via
@@ -196,7 +200,7 @@ dist/sounds/*.opus     what dev/electron/installed app plays
    (content-check: `pacman -Qp … --list`, version via
    `bsdtar -xOf … opt/pluvine/package.json`). Install needs the USER's sudo
    password — hand them the one-liner, do not attempt non-interactive sudo.
-9. README check counts must be updated when they change (currently: 29 tests,
+9. README check counts must be updated when they change (currently: 34 tests,
    85 browser checks, 24 electron checks).
 
 ## 9. Pending / open items
@@ -287,7 +291,7 @@ and verify `git log --format='%an <%ae> | %cn <%ce>' -1` after the first new com
 - Keep releases honest: tag only what was tested, keep old releases, pin AUR shas
   to GitHub's computed digest when possible.
 
-## 11. Android build (added after v1.0.3)
+## 12. Android build (added after v1.0.3)
 
 - Capacitor 8 shell in `android/`, app id `app.pluvine`, versionName `1.0.3`
   (versionCode 4).

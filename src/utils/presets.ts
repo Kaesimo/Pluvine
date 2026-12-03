@@ -7,7 +7,7 @@
  * back in the minimal shape `{ id, name, isCustom, layerStates }`.
  */
 
-import { LayerStates, Preset, SoundLayerConfig, mixMatchesPreset, snapshotMix } from '../types/soundscape';
+import { LayerStates, Preset } from '../types/soundscape';
 
 export const STORAGE_KEY = 'pluvine_custom_presets_v2';
 export const MASTER_VOLUME_KEY = 'pluvine_master_volume_v1';
@@ -108,14 +108,3 @@ function normalizeStates(value: unknown): LayerStates | null {
   }
   return Object.keys(out).length > 0 ? out : null;
 }
-
-/** Is the live mix still identical to the given preset? */
-export function matchesPreset(
-  layers: SoundLayerConfig[],
-  preset: Preset | undefined
-): boolean {
-  if (!preset) return false;
-  return mixMatchesPreset(layers, preset.layerStates);
-}
-
-export { snapshotMix };

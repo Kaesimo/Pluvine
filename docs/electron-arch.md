@@ -77,10 +77,8 @@ npm run dist:linux
 # release/Pluvine-1.0.2.AppImage   (~179 MB)
 # release/pluvine-1.0.2.pacman     (~147 MB, bundles its own Chromium)
 #
-# Packaging builds run VITE_SOUND_EXT=mp3 + scripts/transcode-sounds.mjs:
-# all runtime audio is already Ogg Opus 96k (built by npm run sounds:sync
-# from the originals in sounds/), so this step is a no-op safety net unless
-# WAVs appear in dist/sounds.
+# Runtime audio is Ogg Opus 96k throughout (built by npm run sounds:sync),
+# so the packaging step is a plain `vite build` — no format swap.
 ```
 
 ## 5. Arch packaging, two ways
@@ -112,8 +110,8 @@ The AppImage is the third option: no installation, no integration.
 
 | Command | Result |
 |---|---|
-| `npm run lint` / `npm test` / `npm run build` | clean · 26/26 tests (169 assertions) · ok |
-| `node verify.browser.mjs` | 68/68 web checks (unchanged web app) |
+| `npm run lint` / `npm test` / `npm run build` | clean · 34/34 tests (225 assertions) · ok |
+| `node verify.browser.mjs` | 85/85 web checks (unchanged web app) |
 | `node verify.electron.mjs` | 24/24 inside real Electron, incl. a **non-silent Web Audio proof** (`createMediaElementSource → AnalyserNode`, peak > 0) |
 | `PLUVINE_E2E_EXEC=release/linux-unpacked/pluvine node verify.electron.mjs` | 24/24 against the *packaged* binary (asar serving) |
 | `pacman -Qp release/pluvine-1.0.2.pacman` + `bsdtar -tf` | metadata, `StartupWMClass`, icon, `/opt/Pluvine/resources/app.asar` |
