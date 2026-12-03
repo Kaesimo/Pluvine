@@ -145,7 +145,8 @@ const ELEMENT_PAUSE_DELAY = 220; // > GATE_FADE·3: elements pause behind a clos
 const DEFAULT_SLEEP_FADE = 60;
 const HEALTH_CHECK_MS = 5000; // overnight watchdog cadence
 const LOOP_CROSSFADE_SECONDS = 4; // seamless wrap for continuous rain layers
-const MAX_ERROR_RECOVERIES = 2; // transient media errors before the synth fallback
+/** Build the spare this many seconds before it must be heard. */
+const CROSSFADE_PRELOAD_LEAD = 8;
 
 /**
  * Thunder is deliberately excluded from the loop crossfade: the recordings are
@@ -463,7 +464,6 @@ export class SoundEngine {
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private lastPositions: Map<string, number> = new Map();
   private stallTicks: Map<string, number> = new Map();
-  private errorRecoveries: Map<string, number> = new Map();
   /** Short-lived cleanup/defer timers; all cleared on destroy(). */
   private transientTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private lastFailureReasons: Map<string, string> = new Map();
@@ -677,8 +677,7 @@ export class SoundEngine {
 
   cancelSleepTimer(): void {
     if (this.sleepInterval === null) return;
-    this.clearSleepTimer(true);
-    this.notifySleepTimer();
+    this.clearSleepTimer(true); // notifies by itself when a timer was armed
   }
 
   getSleepTimerRemaining(): number {
@@ -720,6 +719,7 @@ export class SoundEngine {
   }
 
   private clearSleepTimer(restoreOutput: boolean): void {
+    const wasArmed = this.sleepInterval !== null;
     if (this.sleepInterval !== null) {
       clearInterval(this.sleepInterval);
       this.sleepInterval = null;
@@ -729,6 +729,10 @@ export class SoundEngine {
     if (restoreOutput) {
       this.setSleepOutput(1);
     }
+    // Report the cancellation: stop() reaches here too, and the UI mirrors the
+    // countdown. Without this a stop during a timer leaves a frozen count and
+    // the sleep-mode dimming stuck on.
+    if (wasArmed) this.notifySleepTimer();
   }
 
   private setSleepOutput(value: number): void {
@@ -1039,11 +1043,14 @@ export class SoundEngine {
           const ticks = (this.stallTicks.get(layerId) ?? 0) + 1;
           this.stallTicks.set(layerId, ticks);
           if (ticks >= 2) {
-            // Stalled: seek a tiny amount and replay to unstick.
+            // Stalled: nudge the position, then call play() directly. The
+            // intent-level playElement() early-returns for a non-paused
+            // element — which is exactly this case — so it would do nothing.
             try {
               el.currentTime = Math.max(0, el.currentTime + 0.01);
-            } catch {}
-            this.playElement(layerId);
+            } catch { /* not seekable; the play() below still matters */ }
+            const p = el.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
             this.stallTicks.set(layerId, 0);
           }
         } else {
@@ -1064,21 +1071,53 @@ export class SoundEngine {
     this.stallTicks.clear();
   }
 
-  private handleElementError(layerId: string, isAlt = false): void {
-    if (isAlt) {
-      // Alt voice errors are transient; just dispose the alt voice and let
-      // the primary continue. Don't poison the layer's status.
-      const rt = this.runtime.get(layerId);
-      if (rt) this.disposeAltVoice(rt);
-      return;
+  /**
+   * The spare loop voice failed. The layer status is untouched — the primary
+   * element is the readiness probe — so: abandon any crossfade in progress,
+   * drop the spare (the next wrap builds a fresh one), and if the spare was
+   * the voice carrying the layer, hand playback back to the primary.
+   */
+  private onAltVoiceError(layerId: string): void {
+    const rt = this.runtime.get(layerId);
+    if (!rt) return;
+    const spareWasActive = rt.activeVoice === 'b';
+
+    if (rt.crossfading && this.ctx) {
+      // The swap timer never completed: the ramp into the dead spare must be
+      // cancelled and the surviving voice restored to full level.
+      const t = this.ctx.currentTime;
+      const keep = spareWasActive ? rt.altGain : rt.voiceGain;
+      const drop = spareWasActive ? rt.voiceGain : rt.altGain;
+      if (rt.crossfadeTimer !== null) {
+        clearTimeout(rt.crossfadeTimer);
+        this.transientTimers.delete(rt.crossfadeTimer);
+        rt.crossfadeTimer = null;
+      }
+      rt.crossfading = false;
+      if (keep) {
+        try {
+          keep.gain.cancelScheduledValues(t);
+          keep.gain.setValueAtTime(1, t);
+        } catch { /* node already gone */ }
+      }
+      if (drop) {
+        try {
+          drop.gain.cancelScheduledValues(t);
+          drop.gain.setValueAtTime(0, t);
+        } catch { /* node already gone */ }
+      }
     }
-    const count = (this.errorRecoveries.get(layerId) ?? 0) + 1;
-    this.errorRecoveries.set(layerId, count);
-    if (count > MAX_ERROR_RECOVERIES) {
-      this.markAssetFailed(layerId, 'recording error after retries');
+
+    this.disposeAltVoice(rt);
+
+    if (spareWasActive && rt.voiceGain && this.ctx) {
+      const t = this.ctx.currentTime;
+      try {
+        rt.voiceGain.gain.cancelScheduledValues(t);
+        rt.voiceGain.gain.setValueAtTime(1, t);
+      } catch { /* node already gone */ }
+      if (this.state === 'playing' && this.intent === 'play') this.playElement(layerId);
     }
-    // Otherwise transient: keep the layer enabled and let the next
-    // reconcile retry playback.
   }
 
   // -- seamless loop wrap ---------------------------------------------------
@@ -1104,7 +1143,11 @@ export class SoundEngine {
     const fade = this.opts.crossfadeSeconds;
     if (!Number.isFinite(duration) || duration < fade * 2 + 2) return;
     const remaining = duration - el.currentTime;
-    if (remaining < 0 || remaining > fade + 1) return;
+    if (remaining < 0) return;
+    // Build the spare a few seconds early: preload='auto' needs lead time to
+    // buffer the head of the recording before it has to become audible.
+    if (remaining <= fade + CROSSFADE_PRELOAD_LEAD) this.ensureAltVoice(layerId);
+    if (remaining > fade + 1) return;
     this.startCrossfade(layerId);
   }
 
@@ -1147,9 +1190,9 @@ export class SoundEngine {
     rt.altGain = gain;
     rt.altSrcNode = srcNode;
     el.addEventListener?.('timeupdate', () => this.maybeCrossfade(layerId));
-    // The primary element remains the readiness probe; a hiccup on the spare
-    // voice must never mark the whole layer failed.
-    el.addEventListener?.('error', () => this.handleElementError(layerId, true));
+    // The primary element remains the readiness probe; a failure on the spare
+    // must never mark the whole layer failed.
+    el.addEventListener?.('error', () => this.onAltVoiceError(layerId));
     el.addEventListener?.('ended', () => this.playElement(layerId));
     return true;
   }
@@ -1426,7 +1469,7 @@ export class SoundEngine {
     };
     const intensity =
       profile.intensity[0] +
-      Math.random() * (profile.intensity[1] - profile.intensity[0]);
+      this.opts.rng() * (profile.intensity[1] - profile.intensity[0]);
 
     this.onThunderStrike?.(intensity);
 
@@ -1656,6 +1699,10 @@ export class SoundEngine {
           this.markAssetFailed(layer.id, 'recording could not be loaded')
         );
         el.addEventListener?.('canplay', () => this.markAssetReady(layer.id));
+        // The wrap detector for the seamless crossfade. Without this listener
+        // the alternate voice is never created and every long recording
+        // hard-cuts at its loop point once or twice a night.
+        el.addEventListener?.('timeupdate', () => this.maybeCrossfade(layer.id));
       }
     } catch {
       el = null;
@@ -1688,7 +1735,6 @@ export class SoundEngine {
     if (!rt) return;
     if (rt.status === 'ready') return;
     rt.status = 'ready';
-    this.errorRecoveries.delete(layerId);
     this.lastFailureReasons.delete(layerId);
     this.notifyAssetStatuses();
     if (this.state === 'playing' && this.getLayer(layerId)?.enabled) this.reconcile();
@@ -1703,6 +1749,14 @@ export class SoundEngine {
     if (this.state === 'playing' && this.getLayer(layerId)?.enabled) {
       this.reconcile(); // engage the synth fallback for this layer
     }
+  }
+
+  /**
+   * True when the layer has a procedural fallback voice. The UI must not
+   * promise one for layers that simply go silent when their recording dies.
+   */
+  hasSynthFallback(layerId: string): boolean {
+    return HAS_SYNTH_RECIPE.has(layerId);
   }
 
   /** Layer id → reason, for every failed recording. */

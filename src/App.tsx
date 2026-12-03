@@ -273,12 +273,26 @@ export default function App() {
   // --- honest failure notice -------------------------------------------------
   const failureNotice = useMemo(() => {
     if (assetFailures.length === 0) return null;
-    const names = assetFailures
-      .map((f) => layers.find((l) => l.id === f.layerId)?.name ?? f.layerId)
-      .slice(0, 3);
-    const extra = assetFailures.length - names.length;
-    const list = names.join(', ') + (extra > 0 ? ` +${extra}` : '');
-    return `${list}: recording unavailable, built-in sound in use.`;
+    const withFallback: string[] = [];
+    const silent: string[] = [];
+    for (const f of assetFailures) {
+      const name = layers.find((l) => l.id === f.layerId)?.name ?? f.layerId;
+      (soundEngine.hasSynthFallback(f.layerId) ? withFallback : silent).push(name);
+    }
+    const describe = (names: string[]) => {
+      const shown = names.slice(0, 3);
+      const extra = names.length - shown.length;
+      return shown.join(', ') + (extra > 0 ? ` +${extra}` : '');
+    };
+    // Two different truths: some layers have a built-in sound, some do not.
+    const parts: string[] = [];
+    if (withFallback.length > 0) {
+      parts.push(`${describe(withFallback)}: recording unavailable, built-in sound in use.`);
+    }
+    if (silent.length > 0) {
+      parts.push(`${describe(silent)}: recording unavailable, no built-in sound — silent.`);
+    }
+    return parts.join(' ');
   }, [assetFailures, layers]);
 
   return (

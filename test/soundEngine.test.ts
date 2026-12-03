@@ -16,14 +16,16 @@
  *  6. preset switching during playback (single reconciliation path)
  *  7. missing / failed / blocked recordings → honest failure reporting and
  *     synthesized fallback voices (engine keeps working)
- *  8. thunder scheduler lifecycle: schedule, strikes, bursts, pairing,
+ *  8. thunder scheduler lifecycle: schedule, strikes, bursts,
  *     cancellation, + strike-voice overlap (never retrigger/chop a sounding
  *     rumble) and the concurrency cap
  *  9. sleep timer: auto-start, countdown, fade curve, expiry → stop,
  *     pause keeps it, manual stop cancels it, +time
- * 10. repeated lifecycle stress without leaks; honest init failure + retry;
+ * 10. the seamless loop crossfade (spare voice, swap, hand-back) and the
+ *     overnight watchdog's stalled-element recovery
+ * 11. repeated lifecycle stress without leaks; honest init failure + retry;
  *     destroy() teardown completeness
- * 11. persistence helpers: tolerant preset migration, minimal writes
+ * 12. persistence helpers: tolerant preset migration, minimal writes
  */
 
 // ===========================================================================
@@ -229,6 +231,8 @@ class MockAudioElement extends MockEventTarget {
   src = '';
   volume = 1;
   currentTime = 0;
+  /** Tests set this to fake a known recording length (the mock has no media). */
+  duration = 0;
   paused = true;
   ended = false;
   playCalls = 0;
@@ -829,6 +833,79 @@ async function runTests(): Promise<void> {
     assert(notified !== null, 'UI notified of readiness');
   });
 
+  await test('loop crossfade: the wrap fades into the spare voice instead of hard-cutting', async () => {
+    const engine = makeEngine({ crossfadeSeconds: 0.05 });
+    engine.setLayerEnabled('rain-light-loop', true);
+    const el = elementFor(engine, 'rain-light-loop');
+    const voices = () =>
+      engineElements(engine).filter((e) => e.src.endsWith(LAYER_ASSETS['rain-light-loop']));
+
+    await engine.play();
+    assertEq(el.paused, false, 'the loop layer is playing');
+    el.duration = 100;
+
+    // Far from the wrap: the spare is built ahead of time so it can buffer.
+    el.currentTime = 93;
+    el.fire('timeupdate');
+    assertEq(voices().length, 2, 'the spare loop voice is created ahead of the wrap');
+    assertEq(voices()[1].playCalls, 0, 'the spare is buffered, not yet audible');
+
+    // Inside the fade window: the crossfade begins on the next timeupdate.
+    el.currentTime = 99.8;
+    el.fire('timeupdate');
+    assertEq(voices()[1].playCalls, 1, 'the spare starts playing for the crossfade');
+    assertEq(el.paused, false, 'the outgoing voice keeps sounding through the fade');
+
+    const swapped = await until(() => el.paused, 1000);
+    assert(swapped, 'the outgoing voice is parked once the fade completes');
+    assertEq(el.currentTime, 0, 'the parked voice is rewound for its own next wrap');
+    assertEq(voices()[1].paused, false, 'the spare now carries the layer');
+
+    // The reverse direction: the spare wraps and hands back to the primary.
+    const primaryPlays = el.playCalls;
+    voices()[1].duration = 100;
+    voices()[1].currentTime = 99.8;
+    voices()[1].fire('timeupdate');
+    assertEq(el.playCalls, primaryPlays + 1, 'the next wrap crossfades back to the primary voice');
+
+    engine.pause();
+  });
+
+  await test('health watchdog: a stalled loop element is forced back to play', async () => {
+    const engine = makeEngine({ healthCheckMs: 25 });
+    engine.setLayerEnabled('rain-light-loop', true);
+    const el = elementFor(engine, 'rain-light-loop');
+    await engine.play();
+
+    const before = el.playCalls;
+    const forced = await until(() => el.playCalls > before, 800);
+    assert(
+      forced,
+      `watchdog called play() on the stalled element (playCalls ${el.playCalls} > ${before})`
+    );
+
+    engine.pause();
+  });
+
+  await test('fallback honesty: only layers with a recipe claim one', () => {
+    const engine = makeEngine();
+    assert(engine.hasSynthFallback('rain-light-loop'), 'light rain has a built-in sound');
+    assert(engine.hasSynthFallback('wind-blowing-ambience'), 'wind has a built-in sound');
+    assert(engine.hasSynthFallback('mechanical-air-conditioner'), 'AC hum has a built-in sound');
+    assert(
+      !engine.hasSynthFallback('rain-heavy-loop'),
+      'heavy rain has none — the UI must not claim one'
+    );
+    assert(
+      !engine.hasSynthFallback('thunder-big-rumble'),
+      'heavy thunder has none — the UI must not claim one'
+    );
+    assert(
+      !engine.hasSynthFallback('thunder-distant-rumble'),
+      'the thunder bed has none — the UI must not claim one'
+    );
+  });
+
   await test('thunder scheduler: schedules, strikes, and cancels on pause', async () => {
     const engine = makeEngineWithStrike({ quickStrikeDelay: [10, 20] });
     let strikes = 0;
@@ -916,8 +993,9 @@ async function runTests(): Promise<void> {
 
   await test('thunder bursts: rapid follow-ups chain, then base gaps return', async () => {
     // Scripted randomness documents the exact rng draw order:
-    // [quick, pick, burst-roll, size, gap, pick, gap, pick, gap, pick, roll, base]
-    const draws = [0, 0, 0.1, 0.99, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 1];
+    // quick, [pick, intensity, burst-roll, size], gap, [pick, intensity], gap,
+    // [pick, intensity], gap, [pick, intensity, burst-roll], base-skew
+    const draws = [0, 0, 0.5, 0.1, 0.99, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 1];
     const engine = makeEngineWithStrike({
       quickStrikeDelay: [10, 20],
       burstDelay: [10, 20],
@@ -957,10 +1035,23 @@ async function runTests(): Promise<void> {
   });
 
   await test('thunder cap: too many overlapping strikes fade the oldest, never pile up', async () => {
-    // Draw order (single thunder layer, no pair draw):
-    // quick, pick, burst-roll, size(3), gap, pick, gap, pick, gap, pick,
-    // burst-roll2, size2(1), gap, pick → 5 strikes total.
-    const draws = [0, 0, 0.1, 0.99, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.1, 0, 0.5, 0.5];
+    // Draw order (single thunder layer, no pair draw): each strike draws its
+    // own intensity right after the layer pick —
+    // quick, [pick, intensity, burst-roll, size], gap, [pick, intensity], gap,
+    // [pick, intensity], gap, [pick, intensity, burst-roll, size], gap,
+    // [pick, intensity] → 5 strikes total.
+    const draws = [
+      0, // quick
+      0, 0.5, 0.1, 0.99, // strike 1 opens a burst of 3
+      0.5, // gap
+      0.5, 0.5, // strike 2
+      0.5, // gap
+      0.5, 0.5, // strike 3
+      0.5, // gap
+      0.5, 0.5, 0.1, 0, // strike 4 opens a burst of 1
+      0.5, // gap
+      0.5, 0.5, // strike 5
+    ];
     const engine = makeEngineWithStrike({
       quickStrikeDelay: [10, 20],
       burstDelay: [10, 20],
@@ -988,7 +1079,8 @@ async function runTests(): Promise<void> {
     const atMin = makeEngineWithStrike({
       quickStrikeDelay: [10, 20],
       strikeDelay: [18000, 42000],
-      rng: (() => { const d = [0, 0, 1, 0]; return () => d.shift() ?? 1; })(),
+      // quick, pick, intensity, burst-roll, base-skew
+      rng: (() => { const d = [0, 0, 0, 1, 0]; return () => d.shift() ?? 1; })(),
     });
     await atMin.play();
     const minHit = await until(
@@ -1004,7 +1096,8 @@ async function runTests(): Promise<void> {
     const atMax = makeEngineWithStrike({
       quickStrikeDelay: [10, 20],
       strikeDelay: [18000, 42000],
-      rng: (() => { const d = [0, 0, 1, 1]; return () => d.shift() ?? 1; })(),
+      // quick, pick, intensity, burst-roll, base-skew
+      rng: (() => { const d = [0, 0, 0, 1, 1]; return () => d.shift() ?? 1; })(),
     });
     await atMax.play();
     const maxHit = await until(
@@ -1081,6 +1174,38 @@ async function runTests(): Promise<void> {
     assertEq(engine.getSleepTimerRemaining(), 0, 'manual stop cancels the timer');
     await sleep(60);
     assertEq(engine.getSleepTimerRemaining(), 0, 'cancelled timer never ticks again');
+  });
+
+  await test('stop() during a sleep timer cancels it and tells the UI', async () => {
+    const engine = makeEngine();
+    let reported = -1;
+    engine.setOnSleepTimerChange((remaining) => (reported = remaining));
+
+    await engine.play();
+    engine.startSleepTimer(600, 30);
+    assertEq(reported, 600, 'the timer reported its start value');
+
+    engine.stop();
+    assertEq(engine.getSleepTimerRemaining(), 0, 'the countdown is cleared');
+    assertEq(reported, 0, 'the mirror was notified — no frozen countdown or stuck sleep mode');
+    assertEq(engine.getState(), 'stopped', 'stop still ends playback');
+  });
+
+  await test('strike intensity is drawn from the injected rng', async () => {
+    // draw order: quick, layer pick, intensity
+    const engine = makeEngineWithStrike({
+      quickStrikeDelay: [10, 20],
+      rng: (() => { const d = [0, 0, 1]; return () => d.shift() ?? 1; })(),
+    });
+    let intensity = -1;
+    engine.setOnThunderStrike((value) => (intensity = value));
+
+    await engine.play();
+    const hit = await until(() => intensity >= 0, 500);
+    assert(hit, 'a strike fired');
+    // thunder-big-rumble's profile range is [0.65, 1]; rng 1 lands on the top.
+    assertClose(intensity, 1, 1e-9, 'rng=1 draws the top of the strike intensity range');
+    engine.pause();
   });
 
   await test('repeated lifecycle stress: no duplicates, no residue', async () => {
