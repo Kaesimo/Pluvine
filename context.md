@@ -309,16 +309,39 @@ and verify `git log --format='%an <%ae> | %cn <%ce>' -1` after the first new com
   `distant-thunder.opus` and `heavy-thunder.opus` are copied byte-for-byte.
 - Background audio: `PlaybackService` runs a `mediaPlayback` foreground service
   with a partial wake lock, `BackgroundWebView` keeps the WebView renderer alive
-  when the screen locks, and `src/utils/backgroundPlayback.ts` starts/stops the
-  service with playback. The notification's Pause action dispatches
-  `pluvine:pause` into the same engine path as the in-app transport.
+  when the screen locks, and `src/utils/backgroundPlayback.ts` drives the
+  service with playback state (`playing`/`paused`/`stopped`). The service stays
+  up while paused — wake lock released — so the lock-screen session survives a
+  pause and resume works without reopening the app. Transport taps (notification
+  actions, lock screen, headset buttons) are broadcasts handled twice: the
+  service updates notification + `MediaSession`, while `MainActivity`'s receiver
+  dispatches `pluvine:play` / `pluvine:pause` / `pluvine:stop` into the same
+  engine path as the in-app transport. The plugin calls into the running service
+  directly for start/pause: `startForegroundService()` is blocked from the
+  background on Android 12+, and lock-screen resume happens exactly there (only
+  the first start, from user interaction, uses the intent path).
+- Lock-screen / quick-settings controls are a native platform `MediaSession`
+  (navigator.mediaSession has NO support in Android WebView — MDN compat). No
+  duration or position is published: the loops are endless and a progress bar
+  would be a fake number. The deprecated `FLAG_HANDLES_MEDIA_BUTTONS`/
+  `FLAG_HANDLES_TRANSPORT_CONTROLS` flags are gone — they are no-ops now.
+- Audio focus is deliberately NOT requested natively. Chromium's WebView owns
+  it per-WebContents (`AudioFocusDelegate`): it requests system focus when its
+  media becomes audible, suspends media on focus loss, and resumes on focus
+  regain. A second focus client in the same package would hand the WebView a
+  focus loss and silence the very playback the service exists to protect.
+  So calls/other players pausing Pluvine goes through Chromium, and it needs
+  no code from us.
 - Android runtime is NOT verified on a device or emulator in this environment.
   The foreground-service + WebView approach follows the known Capacitor
-  background-audio fix; test on a real phone before calling it reliable.
-- Release asset: `app-debug.apk` on `v1.0.3`, 163,331,068 bytes, sha256
-  `5146138966317aa3206520ecdeb2e719475992bdf4d1a94b54f7e7868bf1ba2c`.
+  background-audio fix; the lock-screen MediaSession and the paused-service
+  lifecycle are untested on hardware — test on a real phone before calling
+  them reliable.
+- Release asset: `app-debug.apk` on `v1.0.3`, 163,333,696 bytes, sha256
+  `81fc1e523231e768f0eb16265a9d5ae6fd4faed3b6ce896115dd068a3ec0ee38`.
   Build it with `./gradlew clean assembleDebug` — incremental packaging leaves
-  large zero/duplicate gaps and inflates the APK (176 MB vs 163 MB).
+  large zero/duplicate gaps and inflates the APK (170 MB incremental vs
+  163 MB clean; content is identical, verify with `unzip -l`).
 - `RainField` stops its animation loop when Android backgrounds the app
   (`pluvine:appstate`) or the tab is hidden, and resumes only when both are
   active.

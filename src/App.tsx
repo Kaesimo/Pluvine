@@ -104,17 +104,34 @@ export default function App() {
   const isPlaying = playbackState === 'playing' || playbackState === 'starting';
 
   // Android: keep the WebView process alive while rain is playing so the app
-  // survives screen-off and backgrounding. No-op on the web.
+  // survives screen-off and backgrounding, and keep the service (with its
+  // lock-screen session) up while paused so resume works from the lock
+  // screen. No-op on the web.
   useEffect(() => {
-    setBackgroundPlayback(isPlaying);
-  }, [isPlaying]);
+    if (isPlaying) {
+      setBackgroundPlayback('playing');
+    } else if (playbackState === 'paused') {
+      setBackgroundPlayback('paused');
+    } else {
+      setBackgroundPlayback('stopped');
+    }
+  }, [isPlaying, playbackState]);
 
-  // The Android notification's Pause action arrives as a DOM event; route it
-  // through the same intent-level engine method as the in-app transport.
+  // Transport taps from outside the page — the notification, the lock screen,
+  // headset buttons — arrive as DOM events; route them through the same
+  // intent-level engine methods as the in-app transport.
   useEffect(() => {
     const pause = () => soundEngine.pause();
+    const play = () => void soundEngine.resume();
+    const stop = () => soundEngine.stop();
     window.addEventListener('pluvine:pause', pause);
-    return () => window.removeEventListener('pluvine:pause', pause);
+    window.addEventListener('pluvine:play', play);
+    window.addEventListener('pluvine:stop', stop);
+    return () => {
+      window.removeEventListener('pluvine:pause', pause);
+      window.removeEventListener('pluvine:play', play);
+      window.removeEventListener('pluvine:stop', stop);
+    };
   }, []);
 
   // --- sleep mode: chrome fades to the rain, the timer stays ------------------

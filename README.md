@@ -34,7 +34,8 @@ The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk` and
 is debug-signed for sideloading. A release build needs your own keystore.
 The mobile package uses 20-minute Opus copies of the long rain layers; both
 thunder recordings stay byte-for-byte verbatim. A foreground service keeps
-playback alive when the screen is off or the app is in the background.
+playback alive when the screen is off or the app is in the background, and
+the lock screen shows play, pause, and stop controls.
 
 ## Run from source
 

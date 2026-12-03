@@ -20,16 +20,26 @@ public class MainActivity extends BridgeActivity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 41;
 
     /**
-     * The notification's Pause action is delivered here, not by waking the
-     * activity. The WebView is alive (the service keeps the process up), so the
-     * event reaches the same engine path as the in-app pause button.
+     * Transport taps arrive here, not by waking the activity. The WebView is
+     * alive (the service keeps the process up), so the event reaches the same
+     * engine path as the in-app transport: notification actions, the lock
+     * screen, and headset buttons all end up as one of these three events.
+     * The service's own receiver updates the native surface in parallel.
      */
-    private final BroadcastReceiver pauseReceiver = new BroadcastReceiver() {
+    private final BroadcastReceiver transportReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (bridge != null) {
-                bridge.eval("window.dispatchEvent(new Event('pluvine:pause'))", null);
+            if (bridge == null) return;
+            String action = intent.getAction();
+            String event;
+            if (PlaybackService.ACTION_PLAY.equals(action)) {
+                event = "pluvine:play";
+            } else if (PlaybackService.ACTION_STOP.equals(action)) {
+                event = "pluvine:stop";
+            } else {
+                event = "pluvine:pause";
             }
+            bridge.eval("window.dispatchEvent(new Event('" + event + "'))", null);
         }
     };
 
@@ -38,10 +48,14 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PlaybackServicePlugin.class);
         super.onCreate(savedInstanceState);
 
+        IntentFilter transportFilter = new IntentFilter();
+        transportFilter.addAction(PlaybackService.ACTION_PAUSE);
+        transportFilter.addAction(PlaybackService.ACTION_PLAY);
+        transportFilter.addAction(PlaybackService.ACTION_STOP);
         ContextCompat.registerReceiver(
             this,
-            pauseReceiver,
-            new IntentFilter(PlaybackService.ACTION_PAUSE),
+            transportReceiver,
+            transportFilter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         );
         requestNotificationPermission();
@@ -70,7 +84,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         try {
-            unregisterReceiver(pauseReceiver);
+            unregisterReceiver(transportReceiver);
         } catch (IllegalArgumentException ignored) {
             // Activity creation failed before the receiver was registered.
         }
